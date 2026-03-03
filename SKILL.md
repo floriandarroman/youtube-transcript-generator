@@ -32,6 +32,9 @@ The script will:
 # Save to a specific file
 bash scripts/get_transcript.sh "URL" output.txt
 
+# Get transcript WITH timestamps (default: without)
+bash scripts/get_transcript.sh "URL" output.txt en timestamps
+
 # Get transcript in a specific language
 bash scripts/get_transcript.sh "URL" output.txt fr
 ```
@@ -39,9 +42,9 @@ bash scripts/get_transcript.sh "URL" output.txt fr
 ## How It Works
 
 1. `yt-dlp` downloads the subtitle track (VTT/SRT format)
-2. The script strips timestamps, HTML tags, and duplicate lines
-3. Consecutive lines are merged into natural paragraphs
-4. Output is clean, readable text ready for summarization or analysis
+2. The script strips HTML tags and duplicate lines
+3. **Without timestamps (default):** merges into clean, readable paragraphs
+4. **With timestamps:** preserves `[HH:MM:SS]` markers before each line for easy reference
 
 ## Example Output
 

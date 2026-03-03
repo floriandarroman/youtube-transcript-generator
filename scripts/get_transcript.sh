@@ -6,8 +6,9 @@
 
 set -euo pipefail
 
-URL="${1:?Usage: bash get_transcript.sh \"YOUTUBE_URL\" [output_file] [language]}"
+URL="${1:?Usage: bash get_transcript.sh \"YOUTUBE_URL\" [output_file] [language] [timestamps]}"
 LANG="${3:-en}"
+TIMESTAMPS="${4:-}"
 TMPDIR=$(mktemp -d)
 trap 'rm -rf "$TMPDIR"' EXIT
 
@@ -68,54 +69,97 @@ if [ -z "$SUBTITLE_FILE" ]; then
 fi
 
 # Clean VTT/SRT to plain text
-# Remove WEBVTT header, timestamps, position tags, HTML tags, and deduplicate lines
 python3 -c "
 import re, sys
+
+timestamps_mode = '$TIMESTAMPS' == 'timestamps'
 
 with open('$SUBTITLE_FILE', 'r', encoding='utf-8') as f:
     content = f.read()
 
 # Remove WEBVTT header and metadata
 content = re.sub(r'^WEBVTT.*?\n\n', '', content, flags=re.DOTALL)
-# Remove timestamp lines (00:00:00.000 --> 00:00:05.000)
-content = re.sub(r'\d{2}:\d{2}:\d{2}[\.,]\d{3}\s*-->.*\n', '', content)
-# Remove SRT sequence numbers
-content = re.sub(r'^\d+\s*$', '', content, flags=re.MULTILINE)
-# Remove position/alignment tags
-content = re.sub(r'<[^>]+>', '', content)
-content = re.sub(r'\{[^}]+\}', '', content)
-content = re.sub(r'align:start position:\d+%', '', content)
 # Remove lines starting with NOTE or STYLE
 content = re.sub(r'^(NOTE|STYLE).*?(\n\n|\Z)', '', content, flags=re.DOTALL | re.MULTILINE)
 
-# Split into lines, strip, deduplicate consecutive
-lines = [line.strip() for line in content.split('\n') if line.strip()]
-deduped = []
-prev = ''
-for line in lines:
-    if line != prev:
-        deduped.append(line)
-        prev = line
+if timestamps_mode:
+    # TIMESTAMPED MODE: preserve start times
+    blocks = re.split(r'\n\n+', content.strip())
+    seen = set()
+    output_lines = []
+    for block in blocks:
+        lines = block.strip().split('\n')
+        ts_match = re.search(r'(\d{2}:\d{2}:\d{2})[\.,]\d{3}\s*-->', block)
+        text_lines = []
+        for line in lines:
+            line = line.strip()
+            if re.match(r'^\d+$', line): continue
+            if re.match(r'\d{2}:\d{2}:\d{2}', line): continue
+            if not line: continue
+            line = re.sub(r'<[^>]+>', '', line)
+            line = re.sub(r'\{[^}]+\}', '', line)
+            line = re.sub(r'align:start position:\d+%', '', line)
+            line = line.strip()
+            if line:
+                text_lines.append(line)
+        text = ' '.join(text_lines)
+        if not text: continue
+        if ts_match:
+            output_lines.append((ts_match.group(1), text))
+        else:
+            output_lines.append(('', text))
 
-# Join into paragraphs (new paragraph on gaps or sentence endings)
-text = ' '.join(deduped)
-# Clean up multiple spaces
-text = re.sub(r'\s+', ' ', text).strip()
+    # Merge overlapping auto-sub segments
+    merged = []
+    full_text = ''
+    for ts, text in output_lines:
+        # Find how much of this text is new (not in accumulated text)
+        words = text.split()
+        new_start = 0
+        for i in range(len(words), 0, -1):
+            chunk = ' '.join(words[:i])
+            if chunk in full_text:
+                new_start = i
+                break
+        new_words = ' '.join(words[new_start:])
+        if new_words:
+            full_text += ' ' + new_words
+            if not merged or len(full_text.split()) % 25 < len(new_words.split()):
+                merged.append(f'[{ts}] ' + new_words.strip() if ts else new_words.strip())
+            else:
+                merged[-1] += ' ' + new_words.strip()
 
-# Break into paragraphs every ~3-4 sentences for readability
-sentences = re.split(r'(?<=[.!?])\s+', text)
-paragraphs = []
-current = []
-for s in sentences:
-    current.append(s)
-    if len(current) >= 4:
+    print('\n'.join(merged))
+else:
+    # CLEAN MODE: no timestamps, readable paragraphs
+    content = re.sub(r'\d{2}:\d{2}:\d{2}[\.,]\d{3}\s*-->.*\n', '', content)
+    content = re.sub(r'^\d+\s*$', '', content, flags=re.MULTILINE)
+    content = re.sub(r'<[^>]+>', '', content)
+    content = re.sub(r'\{[^}]+\}', '', content)
+    content = re.sub(r'align:start position:\d+%', '', content)
+
+    lines = [line.strip() for line in content.split('\n') if line.strip()]
+    deduped = []
+    prev = ''
+    for line in lines:
+        if line != prev:
+            deduped.append(line)
+            prev = line
+
+    text = ' '.join(deduped)
+    text = re.sub(r'\s+', ' ', text).strip()
+
+    sentences = re.split(r'(?<=[.!?])\s+', text)
+    paragraphs = []
+    current = []
+    for s in sentences:
+        current.append(s)
+        if len(current) >= 4:
+            paragraphs.append(' '.join(current))
+            current = []
+    if current:
         paragraphs.append(' '.join(current))
-        current = []
-if current:
-    paragraphs.append(' '.join(current))
-
-output = '\n\n'.join(paragraphs)
-print(output)
+    print('\n\n'.join(paragraphs))
 " > "$OUTPUT"
 
 LINES=$(wc -l < "$OUTPUT" | tr -d ' ')
